@@ -7,7 +7,7 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 
-import type { InstallRecord, TelemetryBatch } from "@/lib/telemetry";
+import { sourceFailureField, type InstallRecord, type TelemetryBatch } from "@/lib/telemetry";
 
 const dynamo = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
@@ -22,6 +22,8 @@ const counterFields = {
   test_alarm_scheduled: "count_testAlarm",
   feedback_submitted: "count_feedback",
   sync_failed: "count_syncFailed",
+  alarm_stopped: "count_alarmStopped",
+  alarm_snoozed: "count_alarmSnoozed",
 } as const;
 
 function tableName() {
@@ -53,15 +55,21 @@ export async function recordTelemetryBatch(
   };
   const flags = new Set<string>();
   const counters = new Map<string, number>();
+  const count = (field: string) => counters.set(field, (counters.get(field) ?? 0) + 1);
   const activeDays = new Set<string>();
+  const openDays = new Set<string>();
   const providers = new Set<string>();
   let lastAlarmActiveAt: string | undefined;
 
   for (const event of batch.events) {
     const at = clamp(event.occurredAt);
-    if (isPlausibleDay(event.day)) activeDays.add(event.day);
+    const plausibleDay = isPlausibleDay(event.day);
+    if (plausibleDay) activeDays.add(event.day);
 
     switch (event.name) {
+      case "app_opened":
+        if (plausibleDay) openDays.add(event.day);
+        break;
       case "onboarding_completed":
         setEarliest("onboardingCompletedAt", at);
         break;
@@ -72,23 +80,29 @@ export async function recordTelemetryBatch(
       case "calendar_account_connected":
         providers.add(event.props.provider);
         break;
+      case "calendar_source_failed":
+        count(sourceFailureField(event.props.provider, event.props.cause));
+        break;
       case "alarms_synced":
         if (event.props.activeAlarmCount > 0) {
           setEarliest("firstAlarmScheduledAt", at);
           if (!lastAlarmActiveAt || at > lastAlarmActiveAt) lastAlarmActiveAt = at;
         }
         break;
+      case "alarm_stopped":
+        setEarliest("firstAlarmStoppedAt", at);
+        count(counterFields[event.name]);
+        break;
+      case "alarm_snoozed":
       case "rule_saved":
       case "day_override_set":
       case "test_alarm_scheduled":
       case "feedback_submitted":
-      case "sync_failed": {
-        const field = counterFields[event.name];
-        counters.set(field, (counters.get(field) ?? 0) + 1);
+      case "sync_failed":
+        count(counterFields[event.name]);
         break;
-      }
-      case "app_opened":
-        break;
+      default:
+        event satisfies never;
     }
   }
 
@@ -126,8 +140,9 @@ export async function recordTelemetryBatch(
   for (const [field, at] of milestones) setOnce(field, at);
   for (const flag of flags) set(flag, true);
   if (lastAlarmActiveAt) set("lastAlarmActiveAt", lastAlarmActiveAt);
-  for (const [field, count] of counters) add(field, count);
+  for (const [field, total] of counters) add(field, total);
   if (activeDays.size > 0) add("activeDays", activeDays);
+  if (openDays.size > 0) add("openDays", openDays);
   if (providers.size > 0) add("calendarProviders", providers);
 
   await dynamo.send(
