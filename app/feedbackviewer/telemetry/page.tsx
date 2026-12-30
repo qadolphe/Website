@@ -88,11 +88,22 @@ export default async function TelemetryPage({ searchParams }: TelemetryPageProps
           </Card>
         ) : (
           <div className="space-y-6">
-            <div className="grid gap-4 sm:grid-cols-4">
-              <Stat label="Installs" value={summary.installs} />
-              <Stat label="Opened in last 7 days" value={summary.opened7d} />
-              <Stat label="Opened in last 30 days" value={summary.opened30d} />
-              <Stat label="Alarm active in last 7 days" value={summary.activeAlarms7d} accent />
+            <div>
+              <div className="grid gap-4 sm:grid-cols-3">
+                <Stat label="Installs" value={summary.installs} />
+                <Stat label="Active in last 7 days" value={summary.active7d} />
+                <Stat label="Active in last 30 days" value={summary.active30d} />
+                <Stat label="Alarm active in last 7 days" value={summary.activeAlarms7d} accent />
+                <Stat label="Opened in last 7 days" value={summary.opened7d} />
+                <Stat label="Opened in last 30 days" value={summary.opened30d} />
+              </div>
+              <Note>
+                Active means still installed and syncing, even if only in the background. Opened
+                counts only opens stored separately from syncs, which began later, so opens before
+                that are missing.
+                {summary.opensUnknown > 0 &&
+                  ` ${summary.opensUnknown} of ${summary.installs} installs have no opens recorded: they are unknown and left out, not zero.`}
+              </Note>
             </div>
 
             <Card title="Activation funnel">
@@ -122,11 +133,15 @@ export default async function TelemetryPage({ searchParams }: TelemetryPageProps
                   );
                 })}
               </div>
+              <Note>
+                Older app versions do not report stopped alarms, so their installs never reach the
+                last step.
+              </Note>
             </Card>
 
-            <Card title="Retention by first-open week">
+            <Card title="Retention by first active week">
               <Table
-                headers={["Week of", "Installs", "Returned day 1", "Active days 7–13", "Active days 30–59"]}
+                headers={["Week of", "Installs", "Active day 1", "Active days 7–13", "Active days 30–59"]}
                 rows={summary.retention.map((c) => [
                   c.week,
                   String(c.installs),
@@ -135,9 +150,10 @@ export default async function TelemetryPage({ searchParams }: TelemetryPageProps
                   percent(c.day30),
                 ])}
               />
-              <p className="mt-3 text-xs text-neutral-600">
-                — means the cohort is too recent to measure.
-              </p>
+              <Note>
+                Active includes background syncs, not only opens. — means the cohort is too recent
+                to measure.
+              </Note>
             </Card>
 
             <div className="grid gap-6 sm:grid-cols-2">
@@ -159,6 +175,21 @@ export default async function TelemetryPage({ searchParams }: TelemetryPageProps
               </Card>
             </div>
 
+            <Card title="Calendar read failures">
+              {summary.sourceFailures.length === 0 ? (
+                <p className="text-sm text-neutral-500">None yet.</p>
+              ) : (
+                <Table
+                  headers={["Calendar and cause", "Installs", "Times"]}
+                  rows={summary.sourceFailures.map((f) => [
+                    f.label,
+                    String(f.installs),
+                    String(f.total),
+                  ])}
+                />
+              )}
+            </Card>
+
             <div className="grid gap-6 sm:grid-cols-2">
               <BreakdownCard title="App versions" data={summary.versions} />
               <BreakdownCard title="Calendar providers" data={summary.providers} />
@@ -177,6 +208,10 @@ function Card({ title, children }: { title?: string; children: React.ReactNode }
       {children}
     </section>
   );
+}
+
+function Note({ children }: { children: React.ReactNode }) {
+  return <p className="mt-3 text-xs text-neutral-600">{children}</p>;
 }
 
 function Stat({ label, value, accent }: { label: string; value: number; accent?: boolean }) {

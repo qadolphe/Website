@@ -1,4 +1,12 @@
-import type { InstallRecord, PermissionKind } from "@/lib/telemetry";
+import {
+  calendarFailureCauseSchema,
+  calendarProviderSchema,
+  sourceFailureField,
+  type CalendarFailureCause,
+  type CalendarProvider,
+  type InstallRecord,
+  type PermissionKind,
+} from "@/lib/telemetry";
 
 const DAY_MS = 86_400_000;
 
@@ -12,19 +20,32 @@ export type RetentionCohort = {
   day30: number | null;
 };
 export type PermissionStat = { kind: PermissionKind; granted: number; denied: number };
-export type FeatureStat = { label: string; installs: number; total: number };
+export type CounterStat = { label: string; installs: number; total: number };
 
 export type TelemetrySummary = {
   installs: number;
   funnel: FunnelStep[];
   activeAlarms7d: number;
+  active7d: number;
+  active30d: number;
   opened7d: number;
   opened30d: number;
+  /** Installs with no `openDays`: their opens are unknown, not zero. */
+  opensUnknown: number;
   retention: RetentionCohort[];
   permissions: PermissionStat[];
-  features: FeatureStat[];
+  features: CounterStat[];
+  sourceFailures: CounterStat[];
   versions: Breakdown;
   providers: Breakdown;
+};
+
+const providerLabels: Record<CalendarProvider, string> = { apple: "Apple", google: "Google" };
+const causeLabels: Record<CalendarFailureCause, string> = {
+  offline: "offline",
+  accessMissing: "access missing",
+  server: "server error",
+  unknown: "unknown",
 };
 
 function dayNumber(day: string) {
@@ -52,12 +73,12 @@ export function summarize(installs: InstallRecord[], now = new Date()): Telemetr
   const today = Math.floor(now.getTime() / DAY_MS);
   const within = (iso: string | undefined, days: number) =>
     iso !== undefined && now.getTime() - Date.parse(iso) <= days * DAY_MS;
-  const activeDayNumbers = (install: InstallRecord) =>
-    [...(install.activeDays ?? [])].map(dayNumber).sort((a, b) => a - b);
+  const countWithin = (field: "activeDays" | "openDays", days: number) =>
+    installs.filter((i) => [...(i[field] ?? [])].some((d) => today - dayNumber(d) < days)).length;
 
   const cohorts = new Map<string, { first: number; days: number[] }[]>();
   for (const install of installs) {
-    const days = activeDayNumbers(install);
+    const days = [...(install.activeDays ?? [])].map(dayNumber).sort((a, b) => a - b);
     if (days.length === 0) continue;
     const week = weekStart(days[0]);
     const members = cohorts.get(week) ?? [];
@@ -89,7 +110,7 @@ export function summarize(installs: InstallRecord[], now = new Date()): Telemetr
       day30: rate(members, 30, 59),
     }));
 
-  const feature = (label: string, field: keyof InstallRecord): FeatureStat => {
+  const counter = (label: string, field: keyof InstallRecord): CounterStat => {
     const counts = installs.map((i) => Number(i[field] ?? 0));
     return {
       label,
@@ -107,24 +128,40 @@ export function summarize(installs: InstallRecord[], now = new Date()): Telemetr
   return {
     installs: installs.length,
     funnel: [
-      { label: "Opened the app", count: installs.length },
+      { label: "Installed", count: installs.length },
       { label: "Finished onboarding", count: installs.filter((i) => i.onboardingCompletedAt).length },
       { label: "Granted calendar", count: installs.filter((i) => i.calendarGrantedAt).length },
       { label: "Granted alarms", count: installs.filter((i) => i.alarmGrantedAt).length },
       { label: "Had an alarm scheduled", count: installs.filter((i) => i.firstAlarmScheduledAt).length },
+      { label: "Stopped an alarm", count: installs.filter((i) => i.firstAlarmStoppedAt).length },
     ],
     activeAlarms7d: installs.filter((i) => within(i.lastAlarmActiveAt, 7)).length,
-    opened7d: installs.filter((i) => activeDayNumbers(i).some((d) => today - d < 7)).length,
-    opened30d: installs.filter((i) => activeDayNumbers(i).some((d) => today - d < 30)).length,
+    active7d: countWithin("activeDays", 7),
+    active30d: countWithin("activeDays", 30),
+    opened7d: countWithin("openDays", 7),
+    opened30d: countWithin("openDays", 30),
+    opensUnknown: installs.filter((i) => !i.openDays).length,
     retention,
     permissions: [permission("calendar"), permission("alarm"), permission("notification")],
     features: [
-      feature("Saved a rule", "count_ruleSaved"),
-      feature("Changed a single day", "count_dayOverride"),
-      feature("Tried a test alarm", "count_testAlarm"),
-      feature("Sent feedback", "count_feedback"),
-      feature("Hit a sync error", "count_syncFailed"),
+      counter("Saved a rule", "count_ruleSaved"),
+      counter("Changed a single day", "count_dayOverride"),
+      counter("Tried a test alarm", "count_testAlarm"),
+      counter("Stopped an alarm", "count_alarmStopped"),
+      counter("Snoozed an alarm", "count_alarmSnoozed"),
+      counter("Sent feedback", "count_feedback"),
+      counter("Hit a sync error", "count_syncFailed"),
     ],
+    sourceFailures: calendarProviderSchema.options
+      .flatMap((provider) =>
+        calendarFailureCauseSchema.options.map((cause) =>
+          counter(
+            `${providerLabels[provider]}, ${causeLabels[cause]}`,
+            sourceFailureField(provider, cause),
+          ),
+        ),
+      )
+      .filter((failure) => failure.total > 0),
     versions: tally(installs.map((i) => i.appVersion)),
     providers: tally(installs.flatMap((i) => [...(i.calendarProviders ?? [])])),
   };
