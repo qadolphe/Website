@@ -109,7 +109,7 @@ export default $config({
 
     const site = new sst.aws.Nextjs("EarlyOtterWeb", {
       path: ".",
-      openNextVersion: "4.0.3",
+      openNextVersion: "4.3.1",
       link: [feedbackViewerPassword],
       environment: {
         FEEDBACK_BUCKET_NAME: feedback.name,
